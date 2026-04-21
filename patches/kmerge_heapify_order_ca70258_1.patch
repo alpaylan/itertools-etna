@@ -1,0 +1,21 @@
+Historical fix: ca70258 — "kmerge: fix heapify iteration order (bottom-up)"
+
+Applying this patch installs the *buggy* pre-fix code: `heapify` iterates the
+internal node indices forward (`0..data.len() / 2`) instead of in reverse
+(`(0..data.len() / 2).rev()`). Building a min-heap requires bottom-up
+`sift_down`; forward iteration produces an invalid heap, so `KMerge::next`
+returns elements out of order once there are enough inputs for the heap
+structure to matter.
+
+diff --git a/src/kmerge_impl.rs b/src/kmerge_impl.rs
+--- a/src/kmerge_impl.rs
++++ b/src/kmerge_impl.rs
+@@ -61,7 +61,7 @@ fn heapify<T, S>(data: &mut [T], mut less_than: S)
+ where
+     S: FnMut(&T, &T) -> bool,
+ {
+-    for i in (0..data.len() / 2).rev() {
++    for i in 0..data.len() / 2 {
+         sift_down(data, i, &mut less_than);
+     }
+ }

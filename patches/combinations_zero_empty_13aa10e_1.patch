@@ -1,0 +1,31 @@
+Historical fix: 13aa10e — "Fix `combinations(0)` and `combinations_with_replacement(0)` to yield the empty combination exactly once (#1065)"
+
+Applying this patch installs the *buggy* pre-fix code: the `k == 0` case is
+short-circuited so that both `combinations(0)` and
+`combinations_with_replacement(0)` yield nothing, rather than yielding the
+single empty combination `vec![]`.
+
+diff --git a/src/combinations.rs b/src/combinations.rs
+--- a/src/combinations.rs
++++ b/src/combinations.rs
+@@ -147,7 +147,7 @@ impl<I: Iterator, Idx: PoolIndex<I::Item>> CombinationsGeneric<I, Idx> {
+     /// iterator. Returns true if there are no combinations, false otherwise.
+     fn init(&mut self) -> bool {
+         self.pool.prefill(self.k());
+-        let done = self.k() > self.n();
++        let done = self.k() == 0 || self.k() > self.n();
+         if !done {
+             self.first = false;
+         }
+diff --git a/src/combinations_with_replacement.rs b/src/combinations_with_replacement.rs
+--- a/src/combinations_with_replacement.rs
++++ b/src/combinations_with_replacement.rs
+@@ -111,7 +111,7 @@ where
+     fn next(&mut self) -> Option<Self::Item> {
+         if self.first {
+             // In empty edge cases, stop iterating immediately
+-            if !(self.indices.borrow().is_empty() || self.pool.get_next()) {
++            if self.indices.borrow().is_empty() || !self.pool.get_next() {
+                 return None;
+             }
+             self.first = false;

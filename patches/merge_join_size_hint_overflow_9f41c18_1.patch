@@ -1,0 +1,19 @@
+Historical fix: 9f41c18 — "MergeJoinBy::size_hint: checked_add to avoid overflow (#1058)"
+
+Applying this patch installs the *buggy* pre-fix code: `MergeJoinBy::size_hint`
+computes the upper bound as `Some(x + y)` without overflow protection. When the
+two upper bounds sum to more than `usize::MAX`, this wraps silently in release
+mode (or panics in debug), instead of correctly returning `None`.
+
+diff --git a/src/merge_join.rs b/src/merge_join.rs
+--- a/src/merge_join.rs
++++ b/src/merge_join.rs
+@@ -140,7 +140,7 @@ impl<L, R, F: FnMut(&L, &R) -> Ordering> OrderingOrBool<L, R> for MergeFuncLR<F,
+         let (b_lower, b_upper) = right;
+         let lower = ::std::cmp::max(a_lower, b_lower);
+         let upper = match (a_upper, b_upper) {
+-            (Some(x), Some(y)) => x.checked_add(y),
++            (Some(x), Some(y)) => Some(x + y),
+             _ => None,
+         };
+         (lower, upper)
