@@ -1,0 +1,73 @@
+# ETNA workload index for itertools.
+#
+# One [[variant]] per injected mutation. Source of truth for variant->property
+# mapping. Every other fact is derivable from the source tree:
+#   - marauders list --path .              (marauders variants)
+#   - ls patches/*.patch                   (patch-based variants)
+#   - grep -rn "pub fn property_" src/     (property functions)
+#   - grep -rn "fn witness_.*_case_" tests/ src/  (witness tests)
+
+name = "itertools"
+language = "Rust"
+
+[workload]
+name = "itertools"
+crate = "itertools"
+language = "rust"
+description = """
+ETNA workload for the Rust `itertools` crate. Each variant re-introduces one
+historical bug-fix into a fresh patched branch and pairs it with a
+framework-neutral property, four PBT adapters, and a deterministic witness
+test.
+"""
+
+[runner]
+bin = "etna"
+cargo_features = ["etna"]
+properties = [
+    "MergeJoinSizeHintOverflow",
+    "CombinationsZero",
+    "CwrSizeHintOverflow",
+    "KmergeSorted",
+]
+tools = ["etna", "proptest", "quickcheck", "crabcheck", "hegel"]
+
+[[variant]]
+name = "merge_join_size_hint_overflow_9f41c18_1"
+property = "merge_join_size_hint_overflow"
+injection = "patch"
+patch = "patches/merge_join_size_hint_overflow_9f41c18_1.patch"
+source_commit = "9f41c18435249691cb06c0e98ca5653a3d02ed57"
+witnesses = ["witness_merge_join_size_hint_overflow_case_max_plus_max"]
+frameworks = ["proptest", "quickcheck", "crabcheck", "hegel"]
+files = ["src/merge_join.rs"]
+
+[[variant]]
+name = "combinations_zero_empty_13aa10e_1"
+property = "combinations_zero"
+injection = "patch"
+patch = "patches/combinations_zero_empty_13aa10e_1.patch"
+source_commit = "13aa10e27a6bb5b5dd70cb677924af5846862560"
+witnesses = ["witness_combinations_zero_case_small_pool"]
+frameworks = ["proptest", "quickcheck", "crabcheck", "hegel"]
+files = ["src/combinations.rs", "src/combinations_with_replacement.rs"]
+
+[[variant]]
+name = "cwr_remaining_overflow_c13ee58_1"
+property = "cwr_size_hint_overflow"
+injection = "patch"
+patch = "patches/cwr_remaining_overflow_c13ee58_1.patch"
+source_commit = "c13ee581247fb009dbd12f7685b155e8c6bdcff5"
+witnesses = ["witness_cwr_size_hint_overflow_case_huge_pool"]
+frameworks = ["proptest", "quickcheck", "crabcheck", "hegel"]
+files = ["src/combinations_with_replacement.rs"]
+
+[[variant]]
+name = "kmerge_heapify_order_ca70258_1"
+property = "kmerge_sorted"
+injection = "patch"
+patch = "patches/kmerge_heapify_order_ca70258_1.patch"
+source_commit = "ca7025816a263ab7b57f439962341309a1073273"
+witnesses = ["witness_kmerge_sorted_case_descending_starts"]
+frameworks = ["proptest", "quickcheck", "crabcheck", "hegel"]
+files = ["src/kmerge_impl.rs"]
