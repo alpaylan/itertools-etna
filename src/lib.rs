@@ -191,6 +191,8 @@ mod cons_tuples_impl;
 mod diff;
 #[cfg(feature = "use_std")]
 mod duplicates_impl;
+#[cfg(feature = "etna")]
+pub mod etna;
 mod exactly_one_err;
 #[cfg(feature = "use_alloc")]
 mod extrema_set;

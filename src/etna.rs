@@ -1,0 +1,198 @@
+//! ETNA framework-neutral property functions for the itertools crate.
+//!
+//! Each `property_<name>` is a pure function taking concrete, owned inputs
+//! and returning `PropertyResult`. Framework adapters in `src/bin/etna.rs`
+//! and witness tests in `tests/etna_witnesses.rs` all call these functions
+//! directly.
+
+#![allow(missing_docs)]
+
+use std::panic;
+
+use crate::Itertools;
+
+#[derive(Debug)]
+pub enum PropertyResult {
+    Pass,
+    Fail(String),
+    Discard,
+}
+
+/// Invariant: `MergeJoinBy`'s `size_hint` upper bound must never wrap on
+/// overflow — the documented contract for `Iterator::size_hint` is `Option`
+/// where `None` represents "cannot be determined" (including when the real
+/// bound exceeds `usize::MAX`). The real output length is at most
+/// `a.len() + b.len()`, so when both upper bounds are `usize`, their sum
+/// must use `checked_add` — never `+` — so overflow returns `None`.
+///
+/// Bug this catches:
+/// - `merge_join_size_hint_overflow_9f41c18_1`: pre-fix, the upper bound
+///   was `Some(x + y)`, which in release mode silently wraps. Property
+///   calls `.merge_join_by(...)` on two iterators whose upper bounds add
+///   to `> usize::MAX`, reads the iterator's `size_hint()`, and checks
+///   that the upper bound is `None` (the only correct answer under
+///   overflow).
+pub fn property_merge_join_size_hint_overflow(a_upper: usize, b_upper: usize) -> PropertyResult {
+    // Force overflow when `a_upper + b_upper > usize::MAX`. We pick pairs
+    // that force overflow to exercise the bug; otherwise, the property
+    // still checks the normal correctness of the sum.
+    let (a_upper, b_upper) = (a_upper | (1usize << (usize::BITS - 1)), b_upper | 1);
+
+    // Use OpaqueIter which reports `size_hint = (0, Some(upper))` but
+    // iterates as an empty iterator, to keep the test fast.
+    let left = OpaqueIter { upper: a_upper };
+    let right = OpaqueIter { upper: b_upper };
+
+    let merged = left.merge_join_by(right, |_a: &u8, _b: &u8| std::cmp::Ordering::Equal);
+    let sh = merged.size_hint();
+
+    let (_, upper) = sh;
+    let true_sum = a_upper.checked_add(b_upper);
+    match (true_sum, upper) {
+        (Some(s), Some(u)) if u == s => PropertyResult::Pass,
+        (None, None) => PropertyResult::Pass,
+        (Some(_), None) => PropertyResult::Pass, // looser hint is allowed
+        (None, Some(u)) => PropertyResult::Fail(format!(
+            "MergeJoinBy::size_hint wraps on overflow: got Some({}), expected None (a={}, b={})",
+            u, a_upper, b_upper
+        )),
+        (Some(s), Some(u)) => PropertyResult::Fail(format!(
+            "MergeJoinBy::size_hint mismatch: got Some({}), expected Some({}) (a={}, b={})",
+            u, s, a_upper, b_upper
+        )),
+    }
+}
+
+/// An iterator that reports a fixed upper `size_hint` but yields nothing.
+/// Used to poke `size_hint` logic without actually generating many items.
+#[derive(Clone)]
+struct OpaqueIter {
+    upper: usize,
+}
+
+impl Iterator for OpaqueIter {
+    type Item = u8;
+    fn next(&mut self) -> Option<u8> {
+        None
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, Some(self.upper))
+    }
+}
+
+/// Invariant: `(a..b).combinations(0)` must yield exactly one empty
+/// combination: `vec![vec![]]`. The empty combination is always a valid
+/// 0-length combination, independent of pool size.
+///
+/// Bug this catches:
+/// - `combinations_zero_empty_13aa10e_1`: pre-fix, `combinations(0)` on
+///   a non-empty iterator short-circuited to `None` (yielded nothing).
+///   Property constructs `combinations(0)` on a small range and checks
+///   the produced list equals `[vec![]]`.
+pub fn property_combinations_zero(pool_len: u8) -> PropertyResult {
+    let n = (pool_len % 16) as usize; // 0..=15
+    let out: Vec<Vec<u32>> = (0..n as u32).combinations(0).collect();
+    let expected: Vec<Vec<u32>> = vec![Vec::new()];
+    if out != expected {
+        return PropertyResult::Fail(format!(
+            "(0..{}).combinations(0): got {:?}, expected {:?}",
+            n, out, expected
+        ));
+    }
+
+    // Also check combinations_with_replacement(0) — same invariant.
+    let out: Vec<Vec<u32>> = (0..n as u32).combinations_with_replacement(0).collect();
+    if out != expected {
+        return PropertyResult::Fail(format!(
+            "(0..{}).combinations_with_replacement(0): got {:?}, expected {:?}",
+            n, out, expected
+        ));
+    }
+    PropertyResult::Pass
+}
+
+/// Invariant: `combinations_with_replacement(k)` exposes a `size_hint`
+/// that equals `binomial(n + k - 1, k)`; the internal `remaining_for`
+/// helper must not overflow while computing `n + k - 1` for extreme
+/// `n` and `k` values. When the count would overflow `usize`, the hint
+/// must be `Option::None` — never a garbage wrapped value.
+///
+/// Bug this catches:
+/// - `cwr_remaining_overflow_c13ee58_1`: pre-fix, the helper computed
+///   `(n + k).saturating_sub(1)`, which overflowed `n + k` for large
+///   inputs and then saturated to a wrapped value. The fixed code
+///   routes `n == 0` through `k.saturating_sub(1)` and the general
+///   case through `(n - 1).checked_add(k)?`.
+///
+/// Property uses an iterator that reports a huge but fake `size_hint`
+/// (so that the size computation is exercised without actually
+/// allocating). It then checks that for `n = usize::MAX` and
+/// `k = 2`, the upper bound is `None` — overflow propagates correctly.
+pub fn property_cwr_size_hint_overflow(k: u8) -> PropertyResult {
+    // k in 2..=257. For k >= 2 and n = usize::MAX, binomial(n + k - 1, k)
+    // always overflows usize, so the only correct upper bound is None.
+    // The buggy pre-fix code computes `n + k - 1` via `(n + k).saturating_sub(1)`
+    // which panics (debug) or wraps (release) on `n + k`.
+    let k = (k as usize).saturating_add(2);
+    let base = OpaqueIter { upper: usize::MAX };
+    // Catch panics from the library-under-test: the buggy variant panics in
+    // debug mode at `n + k`. Either a panic or a Some(...) result fails the
+    // property; only `None` (graceful overflow) is acceptable.
+    let cwr = base.combinations_with_replacement(k);
+    let res = panic::catch_unwind(panic::AssertUnwindSafe(|| cwr.size_hint()));
+    match res {
+        Ok((_, Some(u))) => PropertyResult::Fail(format!(
+            "cwr size_hint on huge n: expected None, got Some({}) (k={})",
+            u, k
+        )),
+        Ok((_, None)) => PropertyResult::Pass,
+        Err(_) => PropertyResult::Fail(format!(
+            "cwr size_hint panicked on n=usize::MAX, k={}",
+            k
+        )),
+    }
+}
+
+/// Invariant: `Itertools::kmerge()` on a `Vec<Vec<T>>` of sorted sequences
+/// produces a single sorted sequence equal to the sort of the concatenation.
+///
+/// Bug this catches:
+/// - `kmerge_heapify_order_ca70258_1`: pre-fix, `heapify` iterated indices
+///   in `0..data.len() / 2` (forward) instead of `.rev()`. For more than
+///   a handful of inputs this builds an invalid heap and yields an
+///   out-of-order merge. Property builds several sorted `Vec<i32>`
+///   inputs, kmerges, and asserts the output equals their sorted
+///   concatenation.
+pub fn property_kmerge_sorted(inputs: Vec<Vec<i32>>) -> PropertyResult {
+    // Sort each sub-vec so kmerge has sorted inputs.
+    let mut sorted_inputs: Vec<Vec<i32>> = inputs.into_iter().collect();
+    for v in &mut sorted_inputs {
+        v.sort();
+    }
+    // Expected: sort of the concatenation.
+    let mut concat: Vec<i32> = sorted_inputs.iter().flatten().copied().collect();
+    concat.sort();
+
+    // Catch panics in kmerge — if it panics, the property fails.
+    let inputs_clone = sorted_inputs.clone();
+    let got_result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let got: Vec<i32> = inputs_clone.into_iter().kmerge().collect();
+        got
+    }));
+    match got_result {
+        Ok(got) => {
+            if got != concat {
+                PropertyResult::Fail(format!(
+                    "kmerge: got {:?}, expected {:?} (inputs {:?})",
+                    got, concat, sorted_inputs
+                ))
+            } else {
+                PropertyResult::Pass
+            }
+        }
+        Err(_) => PropertyResult::Fail(format!(
+            "kmerge panicked on inputs {:?}",
+            sorted_inputs
+        )),
+    }
+}
