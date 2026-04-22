@@ -1,4 +1,7 @@
 /target
 Cargo.lock
 /.hegel
+/.marauders
+/.migration-cache
+/etna.log
 progress.jsonl
