@@ -6,6 +6,7 @@ framework-neutral property, four PBT adapters, and a deterministic witness
 test.
 """
 language = "rust"
+strategies = ["proptest", "quickcheck", "crabcheck", "hegel"]
 crate = "itertools"
 base_commit = "af7184e4626891f897d212c1ca4f2e55d75bbc38"
 
