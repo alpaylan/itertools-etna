@@ -60,6 +60,11 @@ name = "etna"
 path = "src/bin/etna.rs"
 required-features = ["etna"]
 
+[[bin]]
+name = "etna-faultloc"
+path = "src/bin/etna-faultloc.rs"
+required-features = ["etna"]
+
 [[bench]]
 name = "tuple_combinations"
 harness = false

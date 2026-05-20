@@ -12,7 +12,7 @@ use crabcheck::quickcheck as crabcheck_qc;
 use crabcheck::quickcheck::Arbitrary as CcArbitrary;
 use hegel::{generators as hgen, HealthCheck, Hegel, Settings as HegelSettings, TestCase};
 use itertools::etna::{
-    property_combinations_zero, property_cwr_size_hint_overflow, property_kmerge_sorted,
+    property_combinations_general, property_cwr_size_hint_general, property_kmerge_sorted,
     property_merge_join_size_hint_overflow, PropertyResult,
 };
 use proptest::prelude::*;
@@ -99,12 +99,13 @@ impl fmt::Display for MergeJoinInput {
 
 #[derive(Clone)]
 struct CombinationsZeroInput {
-    pool_len: u8,
+    pool: Vec<u32>,
+    k_byte: u8,
 }
 
 impl fmt::Debug for CombinationsZeroInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "pool_len={}", self.pool_len)
+        write!(f, "pool={:?} k_byte={}", self.pool, self.k_byte)
     }
 }
 
@@ -116,12 +117,13 @@ impl fmt::Display for CombinationsZeroInput {
 
 #[derive(Clone)]
 struct CwrOverflowInput {
+    n_choice: u8,
     k_byte: u8,
 }
 
 impl fmt::Debug for CwrOverflowInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "k_byte={}", self.k_byte)
+        write!(f, "n_choice={} k_byte={}", self.n_choice, self.k_byte)
     }
 }
 
@@ -161,11 +163,22 @@ fn canonical_merge_join() -> MergeJoinInput {
 }
 
 fn canonical_combinations_zero() -> CombinationsZeroInput {
-    CombinationsZeroInput { pool_len: 5 }
+    // pool=0..5 with k_byte=0 selects k=0, the bug-trigger for
+    // `combinations_zero_empty_13aa10e_1` (k=0 with non-empty pool).
+    CombinationsZeroInput {
+        pool: (0..5u32).collect(),
+        k_byte: 0,
+    }
 }
 
 fn canonical_cwr_overflow() -> CwrOverflowInput {
-    CwrOverflowInput { k_byte: 1 }
+    // n_choice=6 selects pool with reported upper hint of usize::MAX;
+    // k_byte=2 selects k=2 — the bug-trigger pair for
+    // `cwr_remaining_overflow_c13ee58_1`.
+    CwrOverflowInput {
+        n_choice: 6,
+        k_byte: 2,
+    }
 }
 
 fn canonical_kmerge() -> KmergeInput {
@@ -186,12 +199,12 @@ fn check_merge_join_size_hint_overflow() -> Result<(), String> {
 
 fn check_combinations_zero() -> Result<(), String> {
     let v = canonical_combinations_zero();
-    to_err(property_combinations_zero(v.pool_len))
+    to_err(property_combinations_general(v.pool, v.k_byte))
 }
 
 fn check_cwr_size_hint_overflow() -> Result<(), String> {
     let v = canonical_cwr_overflow();
-    to_err(property_cwr_size_hint_overflow(v.k_byte))
+    to_err(property_cwr_size_hint_general(v.n_choice, v.k_byte))
 }
 
 fn check_kmerge_sorted() -> Result<(), String> {
@@ -240,15 +253,27 @@ impl QcArbitrary for MergeJoinInput {
 
 impl QcArbitrary for CombinationsZeroInput {
     fn arbitrary(g: &mut Gen) -> Self {
+        // Library-faithful Vec<u32> of varied length 0..=12; the property
+        // tests `combinations(k)` for k chosen from k_byte. The bug
+        // (`combinations_zero_empty_13aa10e_1`) surfaces when k == 0
+        // and pool is non-empty.
+        let n: usize = <usize as QcArbitrary>::arbitrary(g) % 13;
+        let pool: Vec<u32> = (0..n).map(|i| i as u32).collect();
         CombinationsZeroInput {
-            pool_len: <u8 as QcArbitrary>::arbitrary(g),
+            pool,
+            k_byte: <u8 as QcArbitrary>::arbitrary(g),
         }
     }
 }
 
 impl QcArbitrary for CwrOverflowInput {
     fn arbitrary(g: &mut Gen) -> Self {
+        // n_choice and k_byte are u8; the property maps n_choice to
+        // a varied pool size including small/medium/usize::MAX. Bug
+        // (`cwr_remaining_overflow_c13ee58_1`) surfaces when the pool's
+        // reported upper hint is huge and k >= 2.
         CwrOverflowInput {
+            n_choice: <u8 as QcArbitrary>::arbitrary(g),
             k_byte: <u8 as QcArbitrary>::arbitrary(g),
         }
     }
@@ -295,8 +320,11 @@ impl<R: Rng> CcArbitrary<R> for MergeJoinInput {
 
 impl<R: Rng> CcArbitrary<R> for CombinationsZeroInput {
     fn generate(rng: &mut R, _n: usize) -> Self {
+        let n: usize = (rng.random::<u32>() as usize) % 13;
+        let pool: Vec<u32> = (0..n).map(|i| i as u32).collect();
         CombinationsZeroInput {
-            pool_len: rng.random::<u8>(),
+            pool,
+            k_byte: rng.random::<u8>(),
         }
     }
 }
@@ -304,6 +332,7 @@ impl<R: Rng> CcArbitrary<R> for CombinationsZeroInput {
 impl<R: Rng> CcArbitrary<R> for CwrOverflowInput {
     fn generate(rng: &mut R, _n: usize) -> Self {
         CwrOverflowInput {
+            n_choice: rng.random::<u8>(),
             k_byte: rng.random::<u8>(),
         }
     }
@@ -336,14 +365,16 @@ fn merge_join_strategy() -> BoxedStrategy<MergeJoinInput> {
 }
 
 fn combinations_zero_strategy() -> BoxedStrategy<CombinationsZeroInput> {
-    any::<u8>()
-        .prop_map(|pool_len| CombinationsZeroInput { pool_len })
+    // Pool is a Vec<u32> of varied length 0..=12 (library-faithful);
+    // k_byte selects k via the property's modular mapping.
+    (proptest::collection::vec(any::<u32>(), 0..13usize), any::<u8>())
+        .prop_map(|(pool, k_byte)| CombinationsZeroInput { pool, k_byte })
         .boxed()
 }
 
 fn cwr_overflow_strategy() -> BoxedStrategy<CwrOverflowInput> {
-    any::<u8>()
-        .prop_map(|k_byte| CwrOverflowInput { k_byte })
+    (any::<u8>(), any::<u8>())
+        .prop_map(|(n_choice, k_byte)| CwrOverflowInput { n_choice, k_byte })
         .boxed()
 }
 
@@ -400,8 +431,10 @@ fn run_proptest_property(property: &str) -> Outcome {
             .run(&combinations_zero_strategy(), move |v| {
                 c.fetch_add(1, Ordering::Relaxed);
                 let cex = format!("({:?})", v);
+                let pool = v.pool.clone();
+                let k_byte = v.k_byte;
                 let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    property_combinations_zero(v.pool_len)
+                    property_combinations_general(pool, k_byte)
                 }));
                 match out {
                     Ok(PropertyResult::Pass) | Ok(PropertyResult::Discard) => Ok(()),
@@ -417,7 +450,7 @@ fn run_proptest_property(property: &str) -> Outcome {
                 c.fetch_add(1, Ordering::Relaxed);
                 let cex = format!("({:?})", v);
                 let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    property_cwr_size_hint_overflow(v.k_byte)
+                    property_cwr_size_hint_general(v.n_choice, v.k_byte)
                 }));
                 match out {
                     Ok(PropertyResult::Pass) | Ok(PropertyResult::Discard) => Ok(()),
@@ -477,7 +510,7 @@ fn qc_merge_join(v: MergeJoinInput) -> TestResult {
 fn qc_combinations_zero(v: CombinationsZeroInput) -> TestResult {
     QC_COUNTER.fetch_add(1, Ordering::Relaxed);
     let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        property_combinations_zero(v.pool_len)
+        property_combinations_general(v.pool, v.k_byte)
     }));
     match out {
         Ok(PropertyResult::Pass) => TestResult::passed(),
@@ -489,7 +522,7 @@ fn qc_combinations_zero(v: CombinationsZeroInput) -> TestResult {
 fn qc_cwr_overflow(v: CwrOverflowInput) -> TestResult {
     QC_COUNTER.fetch_add(1, Ordering::Relaxed);
     let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        property_cwr_size_hint_overflow(v.k_byte)
+        property_cwr_size_hint_general(v.n_choice, v.k_byte)
     }));
     match out {
         Ok(PropertyResult::Pass) => TestResult::passed(),
@@ -571,7 +604,7 @@ fn cc_merge_join(v: MergeJoinInput) -> Option<bool> {
 
 fn cc_combinations_zero(v: CombinationsZeroInput) -> Option<bool> {
     CC_COUNTER.fetch_add(1, Ordering::Relaxed);
-    match property_combinations_zero(v.pool_len) {
+    match property_combinations_general(v.pool, v.k_byte) {
         PropertyResult::Pass => Some(true),
         PropertyResult::Fail(_) => Some(false),
         PropertyResult::Discard => None,
@@ -580,7 +613,7 @@ fn cc_combinations_zero(v: CombinationsZeroInput) -> Option<bool> {
 
 fn cc_cwr_overflow(v: CwrOverflowInput) -> Option<bool> {
     CC_COUNTER.fetch_add(1, Ordering::Relaxed);
-    match property_cwr_size_hint_overflow(v.k_byte) {
+    match property_cwr_size_hint_general(v.n_choice, v.k_byte) {
         PropertyResult::Pass => Some(true),
         PropertyResult::Fail(_) => Some(false),
         PropertyResult::Discard => None,
@@ -682,6 +715,11 @@ fn hg_draw_kmerge_inputs(tc: &TestCase) -> Vec<Vec<i32>> {
     (0..n).map(|_| hg_draw_sorted_vec_i32(tc)).collect()
 }
 
+fn hg_draw_pool_u32(tc: &TestCase) -> Vec<u32> {
+    let n = tc.draw(hgen::integers::<u32>().min_value(0).max_value(12)) as usize;
+    (0..n).map(|i| i as u32).collect()
+}
+
 fn run_hegel_property(property: &str) -> Outcome {
     if property == "All" {
         return run_all(run_hegel_property);
@@ -710,10 +748,12 @@ fn run_hegel_property(property: &str) -> Outcome {
         "CombinationsZero" => {
             Hegel::new(|tc: TestCase| {
                 HG_COUNTER.fetch_add(1, Ordering::Relaxed);
-                let pool_len = hg_draw_u8(&tc);
-                let cex = format!("(pool_len={})", pool_len);
+                let pool = hg_draw_pool_u32(&tc);
+                let k_byte = hg_draw_u8(&tc);
+                let cex = format!("(pool={:?} k_byte={})", pool, k_byte);
+                let pool_for_call = pool.clone();
                 let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    property_combinations_zero(pool_len)
+                    property_combinations_general(pool_for_call, k_byte)
                 }));
                 match out {
                     Ok(PropertyResult::Pass) | Ok(PropertyResult::Discard) => {}
@@ -726,10 +766,11 @@ fn run_hegel_property(property: &str) -> Outcome {
         "CwrSizeHintOverflow" => {
             Hegel::new(|tc: TestCase| {
                 HG_COUNTER.fetch_add(1, Ordering::Relaxed);
+                let n_choice = hg_draw_u8(&tc);
                 let k_byte = hg_draw_u8(&tc);
-                let cex = format!("(k_byte={})", k_byte);
+                let cex = format!("(n_choice={} k_byte={})", n_choice, k_byte);
                 let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    property_cwr_size_hint_overflow(k_byte)
+                    property_cwr_size_hint_general(n_choice, k_byte)
                 }));
                 match out {
                     Ok(PropertyResult::Pass) | Ok(PropertyResult::Discard) => {}

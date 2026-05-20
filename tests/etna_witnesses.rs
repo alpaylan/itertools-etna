@@ -8,7 +8,7 @@
 #![cfg(feature = "etna")]
 
 use itertools::etna::{
-    property_combinations_zero, property_cwr_size_hint_overflow,
+    property_combinations_general, property_cwr_size_hint_general,
     property_kmerge_sorted, property_merge_join_size_hint_overflow, PropertyResult,
 };
 
@@ -29,19 +29,23 @@ fn witness_merge_join_size_hint_overflow_case_max_plus_max() {
 
 /// Triggers `combinations_zero_empty_13aa10e_1`. `(0..5).combinations(0)`
 /// under the buggy code short-circuits to empty; the fix yields
-/// `vec![vec![]]`.
+/// `vec![vec![]]`. Calls the wider `property_combinations_general` with
+/// a non-empty pool and `k_byte = 0`, which selects `k = 0` — the
+/// bug-trigger path.
 #[test]
 fn witness_combinations_zero_case_small_pool() {
-    assert_pass(property_combinations_zero(5));
+    let pool: Vec<u32> = (0..5u32).collect();
+    assert_pass(property_combinations_general(pool, 0));
 }
 
 /// Triggers `cwr_remaining_overflow_c13ee58_1`. A pool with
 /// `size_hint = Some(usize::MAX)` paired with `k = 2` forces the
-/// internal `n + k - 1` computation to overflow `n + k`.
+/// internal `n + k - 1` computation to overflow `n + k`. Calls the
+/// wider `property_cwr_size_hint_general` with `n_choice = 6` (which
+/// selects `n = usize::MAX`) and `k_byte = 2` (which selects `k = 2`).
 #[test]
 fn witness_cwr_size_hint_overflow_case_huge_pool() {
-    // k_byte = 1 → k = 2 in the property.
-    assert_pass(property_cwr_size_hint_overflow(1));
+    assert_pass(property_cwr_size_hint_general(6, 2));
 }
 
 /// Triggers `kmerge_heapify_order_ca70258_1`. Four sorted inputs in

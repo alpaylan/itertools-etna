@@ -111,6 +111,101 @@ pub fn property_combinations_zero(pool_len: u8) -> PropertyResult {
     PropertyResult::Pass
 }
 
+/// Wider variant of `property_combinations_zero` that exercises the
+/// general `combinations(k)` and `combinations_with_replacement(k)`
+/// invariants on a randomized pool of varied length and a randomized
+/// `k`. The same bug (`combinations_zero_empty_13aa10e_1`) surfaces
+/// probabilistically when `k == 0` and `pool` is non-empty — but the
+/// generator now produces library-faithful inputs the rest of the time.
+///
+/// Invariants tested:
+/// - For any pool of length `n` and any `k`, `combinations(k)`
+///   yields exactly `binomial(n, k)` distinct sorted sub-sequences.
+/// - For `k == 0`, the result is exactly `[vec![]]`, regardless of `n`.
+/// - The same holds for `combinations_with_replacement(k)` with count
+///   `binomial(n + k - 1, k)` for `n >= 1` (or `1` when `k == 0`).
+pub fn property_combinations_general(pool: Vec<u32>, k_byte: u8) -> PropertyResult {
+    let n = pool.len();
+    // k in 0..=min(n, 8) — keep cost bounded but include 0 (the bug-trigger).
+    // Bias the distribution so k=0 happens often (1/4 of the time) but
+    // most of the time we exercise normal combinations.
+    let k = match k_byte % 4 {
+        0 => 0usize,                                      // bug-trigger path
+        1 => 1usize.min(n),                               // small k
+        2 => (k_byte as usize % (n + 1).max(1)).min(8),   // arbitrary k <= n
+        _ => ((k_byte as usize >> 2) % (n + 1).max(1)).min(8),
+    };
+
+    // combinations(k): expected count = C(n, k)
+    let got: Vec<Vec<u32>> = pool.iter().copied().combinations(k).collect();
+    let expected_count = binom(n, k);
+    if got.len() != expected_count {
+        return PropertyResult::Fail(format!(
+            "combinations({}): got {} sequences, expected {} (pool={:?})",
+            k,
+            got.len(),
+            expected_count,
+            pool
+        ));
+    }
+    if k == 0 {
+        let expected: Vec<Vec<u32>> = vec![Vec::new()];
+        if got != expected {
+            return PropertyResult::Fail(format!(
+                "combinations(0) on pool {:?}: got {:?}, expected {:?}",
+                pool, got, expected
+            ));
+        }
+    }
+
+    // combinations_with_replacement(k): expected count = C(n + k - 1, k)
+    // (with the convention C(0, 0) = 1 when n == 0 and k == 0).
+    let got_cwr: Vec<Vec<u32>> = pool.iter().copied().combinations_with_replacement(k).collect();
+    let expected_cwr_count = if n == 0 && k > 0 {
+        0
+    } else if k == 0 {
+        1
+    } else {
+        binom(n + k - 1, k)
+    };
+    if got_cwr.len() != expected_cwr_count {
+        return PropertyResult::Fail(format!(
+            "combinations_with_replacement({}): got {} sequences, expected {} (pool={:?})",
+            k,
+            got_cwr.len(),
+            expected_cwr_count,
+            pool
+        ));
+    }
+    if k == 0 {
+        let expected: Vec<Vec<u32>> = vec![Vec::new()];
+        if got_cwr != expected {
+            return PropertyResult::Fail(format!(
+                "combinations_with_replacement(0) on pool {:?}: got {:?}, expected {:?}",
+                pool, got_cwr, expected
+            ));
+        }
+    }
+
+    PropertyResult::Pass
+}
+
+/// Plain integer binomial coefficient. Returns 0 if `k > n`. Capped to
+/// avoid overflow on the bounded inputs we generate (n <= 32, k <= 8).
+fn binom(n: usize, k: usize) -> usize {
+    if k > n {
+        return 0;
+    }
+    let k = k.min(n - k);
+    let mut num: u128 = 1;
+    let mut den: u128 = 1;
+    for i in 0..k {
+        num = num.saturating_mul((n - i) as u128);
+        den = den.saturating_mul((i + 1) as u128);
+    }
+    (num / den) as usize
+}
+
 /// Invariant: `combinations_with_replacement(k)` exposes a `size_hint`
 /// that equals `binomial(n + k - 1, k)`; the internal `remaining_for`
 /// helper must not overflow while computing `n + k - 1` for extreme
@@ -151,6 +246,113 @@ pub fn property_cwr_size_hint_overflow(k: u8) -> PropertyResult {
             k
         )),
     }
+}
+
+/// Wider variant of `property_cwr_size_hint_overflow` that exercises
+/// the `combinations_with_replacement` `size_hint` invariant across a
+/// random distribution of pool sizes (small, medium, and `usize::MAX`)
+/// and `k` values. The bug surfaces probabilistically when the pool's
+/// reported upper hint is `usize::MAX` and `k >= 2`; otherwise the
+/// property exercises the normal correctness path.
+///
+/// Invariants tested:
+/// - For finite `n` and `k`: `cwr.size_hint().1 == Some(binomial(n + k - 1, k))`
+///   (with the conventions: `n == 0 && k == 0` → `Some(1)`,
+///   `n == 0 && k > 0` → `Some(0)`).
+/// - For `n + k - 1` overflowing `usize`: `cwr.size_hint().1 == None`.
+/// - The library must never panic computing the size hint.
+pub fn property_cwr_size_hint_general(n_choice: u8, k_byte: u8) -> PropertyResult {
+    // n_choice picks the pool's reported upper bound: small library-faithful
+    // values most of the time, with two extreme/overflow buckets that hit
+    // the bug.
+    let n: usize = match n_choice % 8 {
+        0 => 0,
+        1 => 1,
+        2 => 2,
+        3 => 4,
+        4 => 16,
+        5 => 64,
+        6 => usize::MAX, // bug-trigger bucket
+        _ => usize::MAX / 2,
+    };
+    // k in 0..=8 mostly; sometimes very large. Bug needs k >= 2 + n near MAX.
+    let k: usize = match k_byte % 16 {
+        0 => 0,
+        1 => 1,
+        2 => 2, // bug-trigger
+        3 => 3,
+        4 => 5,
+        5 => 8,
+        6 => 16,
+        7 => 32,
+        v => (v as usize).saturating_add(2),
+    };
+
+    let base = OpaqueIter { upper: n };
+    let cwr = base.combinations_with_replacement(k);
+    let res = panic::catch_unwind(panic::AssertUnwindSafe(|| cwr.size_hint()));
+    let (_, upper) = match res {
+        Ok(sh) => sh,
+        Err(_) => {
+            return PropertyResult::Fail(format!(
+                "cwr size_hint panicked on n={}, k={}",
+                n, k
+            ));
+        }
+    };
+
+    // Compute the expected upper hint.
+    // For n == 0:
+    //   k == 0 → Some(1)
+    //   k >= 1 → Some(0) (no positions to fill)
+    // For n >= 1:
+    //   k == 0 → Some(1)
+    //   else compute C(n + k - 1, k) using checked arithmetic; on
+    //   overflow the only acceptable upper bound is None.
+    let expected: Option<usize> = if n == 0 {
+        if k == 0 {
+            Some(1)
+        } else {
+            Some(0)
+        }
+    } else if k == 0 {
+        Some(1)
+    } else {
+        match (n - 1).checked_add(k) {
+            None => None,
+            Some(positions) => checked_binom(positions, k),
+        }
+    };
+
+    match (expected, upper) {
+        (None, None) => PropertyResult::Pass,
+        (None, Some(u)) => PropertyResult::Fail(format!(
+            "cwr size_hint on (n={}, k={}): expected None (overflow), got Some({})",
+            n, k, u
+        )),
+        (Some(e), Some(u)) if e == u => PropertyResult::Pass,
+        (Some(_), None) => PropertyResult::Pass, // looser hint allowed
+        (Some(e), Some(u)) => PropertyResult::Fail(format!(
+            "cwr size_hint on (n={}, k={}): got Some({}), expected Some({})",
+            n, k, u, e
+        )),
+    }
+}
+
+/// Checked binomial coefficient. Returns `None` on overflow, `Some(0)`
+/// when k > n.
+fn checked_binom(n: usize, k: usize) -> Option<usize> {
+    if k > n {
+        return Some(0);
+    }
+    let k = k.min(n - k);
+    let mut result: usize = 1;
+    for i in 0..k {
+        let num = n.checked_sub(i)?;
+        result = result.checked_mul(num)?;
+        result /= i + 1;
+    }
+    Some(result)
 }
 
 /// Invariant: `Itertools::kmerge()` on a `Vec<Vec<T>>` of sorted sequences

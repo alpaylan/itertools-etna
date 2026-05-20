@@ -5,3 +5,11 @@ Cargo.lock
 /.migration-cache
 /etna.log
 progress.jsonl
+
+# etna runtime artifacts (auto-added)
+/coverage/
+*.profraw
+/profdata/
+/.marauders/
+/.hegel/
+/progress.jsonl
